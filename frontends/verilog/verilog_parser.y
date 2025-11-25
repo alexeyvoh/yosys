@@ -69,6 +69,7 @@
 		struct ParseState {
 			int port_counter;
 			dict<std::string, int> port_stubs;
+			dict<std::string, std::unique_ptr<AstNode>> port_range_stubs;
 			std::unique_ptr<dict<IdString, std::unique_ptr<AstNode>>> attr_list;
 			dict<IdString, std::unique_ptr<AstNode>> default_attr_list;
 			std::stack<std::unique_ptr<dict<IdString, std::unique_ptr<AstNode>>>> attr_list_stack;
@@ -175,6 +176,18 @@
 			range->children.push_back(AstNode::mkconst_int(loc, lsb, true));
 			range->is_signed = isSigned;
 			return range;
+		}
+
+		static bool isEqualRange(std::unique_ptr<AstNode> &range_node_a, std::unique_ptr<AstNode> &range_node_b)
+		{
+			bool valid = true;
+			if (range_node_a->type != AST_RANGE || range_node_a->children.size() != 2) {
+				return false;
+			}
+			if (range_node_b->type != AST_RANGE || range_node_b->children.size() != 2) {
+				return false;
+			}
+			return *range_node_b == *range_node_a;
 		}
 
 		static void addRange(AstNode *parent, int msb = 31, int lsb = 0, bool isSigned = true)
@@ -703,9 +716,15 @@ module:
 		mod->str = *$4;
 		append_attr(mod, std::move($1));
 	} module_para_opt module_args_opt TOK_SEMICOL module_body TOK_ENDMODULE opt_label {
-		if (extra->port_stubs.size() != 0)
+		if (extra->port_stubs.size() != 0) {
+			if (extra->port_range_stubs.size() != 0) {
+				for (auto itr = extra->port_range_stubs.begin(); itr != extra->port_range_stubs.end(); ) {
+					itr = extra->port_range_stubs.erase(itr);
+				}
+			}
 			err_at_loc(@7, "Missing details for module port `%s'.",
 					extra->port_stubs.begin()->first.c_str());
+		}
 		SET_AST_NODE_LOC(extra->ast_stack.back(), @2, @$);
 		extra->ast_stack.pop_back();
 		log_assert(extra->ast_stack.size() == 1);
@@ -774,6 +793,10 @@ module_arg:
 			if (extra->port_stubs.count(*$1) != 0)
 				err_at_loc(@1, "Duplicate module port `%s'.", *$1);
 			extra->port_stubs[*$1] = ++extra->port_counter;
+		}
+	} range_or_multirange {
+		if ($3) {
+			extra->port_range_stubs[*$1] = std::move($3);
 		}
 	} module_arg_opt_assignment |
 	TOK_ID {
@@ -2188,6 +2211,11 @@ wire_name:
 					err_at_loc(@1, "Input port `%s' is declared as register.", *$1);
 				node->port_id = extra->port_stubs[*$1];
 				extra->port_stubs.erase(*$1);
+				if (extra->port_range_stubs.count(*$1) != 0) {
+					if (!isEqualRange(extra->port_range_stubs[*$1], extra->astbuf2))
+						err_at_loc(@1, "Module port `%s' has different declaration in module header.", *$1);
+					extra->port_range_stubs.erase(*$1);
+				}
 			} else {
 				if (node->is_input || node->is_output)
 					err_at_loc(@1, "Module port `%s' is not declared in module header.", *$1);
